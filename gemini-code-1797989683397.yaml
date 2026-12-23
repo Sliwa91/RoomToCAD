@@ -1,0 +1,44 @@
+name: RoomToCAD
+options:
+  bundleIdPrefix: com.yourname
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  RoomToCAD:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: RoomToCADApp.swift
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: RoomToCAD
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        NSCameraUsageDescription: "LiDAR camera access is required to scan rooms and equipment into CAD files."
+        UIRequiredDeviceCapabilities:
+          - arm64
+          - arkit
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: RoomToCAD Scan Package
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.yourname.roomtocad.package
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.yourname.roomtocad.package
+            UTTypeDescription: RoomToCAD Scan Package
+            UTTypeConformsTo:
+              - public.data
+              - public.json
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - roomcad
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yourname.roomtocad
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
