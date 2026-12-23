@@ -1746,11 +1746,11 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         let url = docs.appendingPathComponent("\(safeBaseName(for: scan))_3D.usdz")
         if scan.allRooms.count > 1, #available(iOS 17.0, *) {
             if let structure = try? await StructureBuilder(options: [.beautifyObjects]).capturedStructure(from: scan.allRooms) {
-                try? structure.export(to: url, exportOptions: .parametricGeometry)
+                try? structure.export(to: url, exportOptions: .parametric)
                 return url
             }
         }
-        try? room.export(to: url, exportOptions: .parametricGeometry)
+        try? room.export(to: url, exportOptions: .parametric)
         return url
     }
     
@@ -1764,7 +1764,7 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         let url = docs.appendingPathComponent(filename)
         if #available(iOS 17.0, *),
            let structure = try? await StructureBuilder(options: [.beautifyObjects]).capturedStructure(from: allRooms) {
-            try? structure.export(to: url, exportOptions: .parametricGeometry)
+            try? structure.export(to: url, exportOptions: .parametric)
             return url
         }
         if let firstNative = savedScans.first(where: { !$0.isImported }) { return await exportSingleScanUSDZ(firstNative) }
@@ -1891,8 +1891,8 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
     }
     
     private func addMLDetectionIfNew(label: String, at screenPoint: CGPoint, frame: ARFrame, arSession: ARSession) {
-        guard let query = frame.raycastQuery(from: screenPoint, allowing: .estimatedPlane, alignment: .any),
-              let hit = arSession.raycast(query).first else { return }
+        let query = frame.raycastQuery(from: screenPoint, allowing: .estimatedPlane, alignment: .any)
+        guard let hit = arSession.raycast(query).first else { return }
         let pos = SIMD3<Float>(hit.worldTransform.columns.3.x, hit.worldTransform.columns.3.y, hit.worldTransform.columns.3.z)
         guard !currentEquipment.contains(where: { $0.label == label && simd_distance($0.worldPosition, pos) < 0.75 }) else { return }
         let preset = EquipmentPreset.allCases.first { $0.rawValue.lowercased() == label.lowercased() }
