@@ -506,7 +506,7 @@ struct ScanLockInfo: Codable, Equatable {
 // MARK: - 2. Main App Entry Point
 @main
 struct RoomToCADApp: App {
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup {
             ContentView()
         }
@@ -1335,6 +1335,19 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         loadSavedSyncFolder()
     }
     
+    // Required by NSCoding (inherited from RoomCaptureViewDelegate)
+    required init?(coder: NSCoder) {
+        super.init()
+        roomCaptureView.delegate = self
+        roomCaptureView.captureSession.delegate = self
+        setupCoreMLModel()
+        loadSavedSyncFolder()
+    }
+    
+    func encode(with coder: NSCoder) {
+        // Not used for runtime capture controller
+    }
+    
     private func setupCoreMLModel() {
         guard let modelURL = Bundle.main.url(forResource: "IndustrialEquipmentDetector", withExtension: "mlmodelc"),
               let mlModel = try? MLModel(contentsOf: modelURL),
@@ -1568,14 +1581,22 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
     }
     
     // Scanning Controls
+    private func enableLiDARMeshReconstruction() {
+        guard ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else { return }
+        let arConfig = ARWorldTrackingConfiguration()
+        arConfig.sceneReconstruction = .mesh
+        arConfig.planeDetection = [.horizontal, .vertical]
+        roomCaptureView.captureSession.arSession.run(arConfig, options: [])
+    }
+    
     func startNewScan() {
         guard ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else { statusMessage = "LiDAR is required on this device."; return }
         rescanTargetID = nil
         currentEquipment.removeAll()
         currentSpotElevations.removeAll()
-        var config = RoomCaptureSession.Configuration()
-        config.isPolygonalMeshEnabled = true
+        let config = RoomCaptureSession.Configuration()
         roomCaptureView.captureSession.run(configuration: config)
+        enableLiDARMeshReconstruction()
         isScanning = true; isPaused = false
         statusMessage = "Scanning Area #\(savedScans.count + 1) in \(activeRoomName)..."
     }
@@ -1589,9 +1610,9 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         rescanTargetID = scan.id
         currentEquipment.removeAll()
         currentSpotElevations.removeAll()
-        var config = RoomCaptureSession.Configuration()
-        config.isPolygonalMeshEnabled = true
+        let config = RoomCaptureSession.Configuration()
         roomCaptureView.captureSession.run(configuration: config)
+        enableLiDARMeshReconstruction()
         isScanning = true; isPaused = false
         statusMessage = "Rescanning \(scan.name) (Pass \(scan.passCount + 1))..."
     }
