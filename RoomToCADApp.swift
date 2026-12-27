@@ -223,3 +223,97 @@ enum EquipmentPreset: String, CaseIterable, Identifiable {
     case thermoformer    = "Thermoformer"
     case traySealer      = "Tray Sealer"
     case vacPackager     = "Vac Packager"
+    case xrayDetector    = "X-Ray/Metal"
+    case sanitarySink    = "Sanitation Stn"
+    
+    // Oil Storage Tanks, Rail & Railcars
+    case oilStorageTank  = "Oil Storage Tank"
+    case horizontalTank  = "Horiz. Oil Tank"
+    case tankDike        = "Containment Dike"
+    case railTrack       = "Rail Track"
+    case railSwitch      = "Rail Switch/Turnout"
+    case railBumper      = "Rail Bumper Stop"
+    case loadingRack     = "Rail Load Rack"
+    case tankRailcar     = "Tank Railcar"
+    case hopperRailcar   = "Hopper Railcar"
+    case boxRailcar      = "Boxcar"
+    case flatRailcar     = "Flatcar"
+    
+    var id: String {
+        return rawValue
+    }
+    
+    var category: EquipmentCategory {
+        switch self {
+        case .switchgear, .switchboard, .mcc, .transformer, .panelboard,
+             .vfd, .disconnect, .ats, .ups, .junctionBox, .busway,
+             .generator, .genEnclosure, .fuelDayTank, .loadBank, .parallelingGear,
+             .emtConduit, .rmcConduit, .pvcConduit, .ladderTray, .wireMeshTray,
+             .pullBox, .groundBar, .groundRod, .groundTestWell, .cadweld,
+             .bondingJumper, .surgeArrester:
+            return .electrical
+        case .motorPump, .ahu, .rtu, .chiller, .boiler,
+             .airCompressor, .exhaustFan, .valve, .tank, .heatExchanger:
+            return .mechanical
+        case .desk, .workstation, .conferenceTable, .fileCabinet,
+             .printerCopier, .serverRack, .bookshelf, .whiteboard, .officeChair:
+            return .office
+        case .bucketElevator, .receivingPit, .dragConveyor, .beltConveyor,
+             .grainDryer, .grainBin, .distributor, .diverterGate,
+             .truckScale, .dustCollector, .aerationFan, .grainCleaner:
+            return .grainElevator
+        case .rollerMill, .plansifter, .purifier, .impactDetacher,
+             .pneumaticLift, .conditioningBin, .scourer, .flourBin,
+             .packerBagger, .checkweigher, .metalDetector, .cyclone:
+            return .flourMill
+        case .depalletizer, .canRinser, .canFiller, .canSeamer,
+             .blowMolder, .petRinser, .petFiller, .bottleCapper,
+             .glassWasher, .glassFiller, .glassCrowner, .pasteurizer,
+             .carbonator, .labeler, .shrinkWrapper, .casePacker,
+             .palletizer, .cipSkid, .dateCoder:
+            return .beverage
+        case .palletRack, .cantileverRack, .shelvingUnit, .vlmCarousel,
+             .mezzanine, .dockDoor, .dockLeveler, .forkliftCharger,
+             .packStation, .sorterConveyor, .stretchWrapper, .receivingDesk:
+            return .warehouse
+        case .stunBox, .overheadRail, .scalderTank, .poultryPicker,
+             .hogDehairer, .hidePuller, .eviscLine, .splittingSaw,
+             .carcassWash, .spinChiller, .blastFreezer, .boneOutTable,
+             .bandSaw, .meatGrinder, .bowlChopper, .tumblerMixer,
+             .brineInjector, .sausageStuffer, .smokehouse, .thermoformer,
+             .traySealer, .vacPackager, .xrayDetector, .sanitarySink:
+            return .meatProc
+        case .oilStorageTank, .horizontalTank, .tankDike,
+             .railTrack, .railSwitch, .railBumper, .loadingRack,
+             .tankRailcar, .hopperRailcar, .boxRailcar, .flatRailcar:
+            return .tankRail
+        }
+    }
+    
+    var defaultDimensions: SIMD3<Float> {
+        switch self {
+        case .switchgear:      return SIMD3<Float>(1.2192, 2.2860, 0.9144)
+        case .switchboard:     return SIMD3<Float>(0.9144, 2.2860, 0.6096)
+        case .mcc:             return SIMD3<Float>(0.5080, 2.2860, 0.5080)
+        case .transformer:     return SIMD3<Float>(1.5240, 1.8288, 1.2192)
+        case .panelboard:      return SIMD3<Float>(0.5080, 1.2192, 0.1524)
+        case .vfd:             return SIMD3<Float>(0.4572, 0.9144, 0.3048)
+        case .disconnect:      return SIMD3<Float>(0.3048, 0.6096, 0.2032)
+        case .ats:             return SIMD3<Float>(0.7620, 1.5240, 0.4572)
+        case .ups:             return SIMD3<Float>(0.7620, 1.8288, 0.9144)
+        case .junctionBox:     return SIMD3<Float>(0.3048, 0.3048, 0.1524)
+        case .busway:          return SIMD3<Float>(0.6096, 0.3048, 0.2540)
+        case .generator:       return SIMD3<Float>(3.0480, 2.1336, 1.2192)
+        case .genEnclosure:    return SIMD3<Float>(4.8768, 2.7432, 1.8288)
+        case .fuelDayTank:     return SIMD3<Float>(1.2192, 1.0668, 0.9144)
+        case .loadBank:        return SIMD3<Float>(1.5240, 1.8288, 1.2192)
+        case .parallelingGear: return SIMD3<Float>(2.4384, 2.2860, 0.9144)
+        case .emtConduit:      return SIMD3<Float>(3.0480, 0.0508, 0.0508)
+        case .rmcConduit:      return SIMD3<Float>(3.0480, 0.1016, 0.1016)
+        case .pvcConduit:      return SIMD3<Float>(3.0480, 0.1016, 0.1016)
+        case .ladderTray:      return SIMD3<Float>(3.0480, 0.1524, 0.6096)
+        case .wireMeshTray:    return SIMD3<Float>(3.0480, 0.1016, 0.4572)
+        case .pullBox:         return SIMD3<Float>(0.6096, 0.6096, 0.3048)
+        case .groundBar:       return SIMD3<Float>(0.6096, 0.1016, 0.0508)
+        case .groundRod:       return SIMD3<Float>(0.1524, 0.1524, 0.1524)
+        case .groundTestWell:  return SIMD3<Float>(0.254
