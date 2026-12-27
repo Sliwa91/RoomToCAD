@@ -619,7 +619,7 @@ struct ContentView: View {
                             showMeshOverlay.toggle()
                         } label: {
                             Label(
-                                showMeshOverlay ? "Mesh 25% ON" : "Mesh OFF",
+                                showMeshOverlay ? "Grid Mesh ON" : "Mesh OFF",
                                 systemImage: "square.grid.3x3.fill"
                             )
                             .font(.caption.bold())
@@ -712,6 +712,14 @@ struct ContentView: View {
                                     }
                                 }
                                 .buttonStyle(ActionButtonStyle(color: .orange))
+                                
+                                Button("3D DXF") {
+                                    if let url = controller.exportCombined3DDXF(wallThicknessInches: Float(wallThicknessInches)) {
+                                        exportURL = url
+                                        showShareSheet = true
+                                    }
+                                }
+                                .buttonStyle(ActionButtonStyle(color: .purple))
                                 
                                 Button("USDZ") {
                                     Task {
@@ -988,6 +996,13 @@ struct SavedScansSheet: View {
                                             }
                                             .buttonStyle(.borderedProminent).tint(.orange).font(.caption.bold())
                                             
+                                            Button("3D DXF") {
+                                                if let url = controller.exportSingleScan3DDXF(scan, wallThicknessInches: wallThicknessInches) {
+                                                    onExport(url)
+                                                }
+                                            }
+                                            .buttonStyle(.borderedProminent).tint(.purple).font(.caption.bold())
+                                            
                                             Button("USDZ") {
                                                 Task {
                                                     if let url = await controller.exportSingleScanUSDZ(scan) {
@@ -1065,6 +1080,11 @@ struct SavedScansSheet: View {
                     Section(header: Text("Combined Multi-Scan Export")) {
                         Button("Export Combined DXF (All \(controller.savedScans.count) Scans)") {
                             if let url = controller.exportCombinedDXF(wallThicknessInches: wallThicknessInches) {
+                                onExport(url)
+                            }
+                        }
+                        Button("Export Combined 3D DXF (All \(controller.savedScans.count) Scans)") {
+                            if let url = controller.exportCombined3DDXF(wallThicknessInches: wallThicknessInches) {
                                 onExport(url)
                             }
                         }
@@ -1952,6 +1972,15 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         return writeTextFile(CapturedRoom.generateCombinedDXF(scans: savedScans, wallThicknessInches: wallThicknessInches), filename: filename)
     }
     
+    func exportSingleScan3DDXF(_ scan: SavedScan, wallThicknessInches: Float) -> URL? {
+        writeTextFile(CapturedRoom.generateCombined3DDXF(scans: [scan], wallThicknessInches: wallThicknessInches), filename: "\(safeBaseName(for: scan))_3D_IN.dxf")
+    }
+    
+    func exportCombined3DDXF(wallThicknessInches: Float, filename: String = "Combined_Model_3D_IN.dxf") -> URL? {
+        guard !savedScans.isEmpty else { return nil }
+        return writeTextFile(CapturedRoom.generateCombined3DDXF(scans: savedScans, wallThicknessInches: wallThicknessInches), filename: filename)
+    }
+    
     func exportSingleScanUSDZ(_ scan: SavedScan) async -> URL? {
         if let importedURL = scan.importedModelURL { return importedURL }
         guard let room = scan.capturedRoom else { return nil }
@@ -2143,13 +2172,13 @@ extension CapturedRoom {
         var out = ""
         for wall in walls {
             out += Self.createThickRect(transform: wall.transform, width: wall.dimensions.x, thickness: wt, layer: "WALLS")
-            let c = SIMD2<Float>(wall.transform.columns.3.x * m2in, wall.transform.columns.3.z * m2in)
+            let c = SIMD2<Float>(wall.transform.columns.3.x * m2in, -wall.transform.columns.3.z * m2in)
             out += Self.createDXFText(position: c, text: formatFeetInches(meters: wall.dimensions.x), height: 4.5, layer: "LABELS")
         }
         for door in doors { out += Self.createThickRect(transform: door.transform, width: door.dimensions.x, thickness: wt, layer: "DOORS") }
         for window in windows { out += Self.createThickRect(transform: window.transform, width: window.dimensions.x, thickness: max(0.0508, wt * 0.6), layer: "WINDOWS") }
         for object in objects {
-            let c = SIMD2<Float>(object.transform.columns.3.x * m2in, object.transform.columns.3.z * m2in)
+            let c = SIMD2<Float>(object.transform.columns.3.x * m2in, -object.transform.columns.3.z * m2in)
             out += Self.createThickRect(transform: object.transform, width: object.dimensions.x, thickness: object.dimensions.z, layer: "OBJECTS")
             out += Self.createDXFText(position: c, text: formatCategory(object.category), height: 4.0, layer: "LABELS")
         }
@@ -2160,7 +2189,7 @@ extension CapturedRoom {
         let m2in = Self.metersToInches; var out = ""
         for item in equipment {
             let layer = item.category.dxfLayer
-            let c = SIMD2<Float>(item.worldPosition.x * m2in, item.worldPosition.z * m2in)
+            let c = SIMD2<Float>(item.worldPosition.x * m2in, -item.worldPosition.z * m2in)
             let hw = (item.dimensions.x * m2in) / 2.0; let hd = (item.dimensions.z * m2in) / 2.0
             let p1 = SIMD2(c.x - hw, c.y - hd); let p2 = SIMD2(c.x + hw, c.y - hd)
             let p3 = SIMD2(c.x + hw, c.y + hd); let p4 = SIMD2(c.x - hw, c.y + hd)
@@ -2176,7 +2205,7 @@ extension CapturedRoom {
     static func generateSpotElevationsDXF(_ spots: [SpotElevation]) -> String {
         let m2in = Self.metersToInches; var out = ""
         for spot in spots {
-            let pt = SIMD2<Float>(spot.worldPosition.x * m2in, spot.worldPosition.z * m2in)
+            let pt = SIMD2<Float>(spot.worldPosition.x * m2in, -spot.worldPosition.z * m2in)
             let r: Float = 3.0
             out += createDXFLine(start: SIMD2(pt.x - r, pt.y), end: SIMD2(pt.x + r, pt.y), layer: "ELEVATION")
             out += createDXFLine(start: SIMD2(pt.x, pt.y - r), end: SIMD2(pt.x, pt.y + r), layer: "ELEVATION")
@@ -2212,9 +2241,117 @@ extension CapturedRoom {
         let corners = [SIMD4<Float>(-hw, 0, -ht, 1), SIMD4<Float>(hw, 0, -ht, 1), SIMD4<Float>(hw, 0, ht, 1), SIMD4<Float>(-hw, 0, ht, 1)].map { transform * $0 }
         var out = ""
         for i in 0..<4 {
-            out += createDXFLine(start: SIMD2(corners[i].x * m2in, corners[i].z * m2in), end: SIMD2(corners[(i + 1) % 4].x * m2in, corners[(i + 1) % 4].z * m2in), layer: layer)
+            out += createDXFLine(start: SIMD2(corners[i].x * m2in, -corners[i].z * m2in), end: SIMD2(corners[(i + 1) % 4].x * m2in, -corners[(i + 1) % 4].z * m2in), layer: layer)
         }
         return out
+    }
+    
+    // MARK: 3D DXF Generation (AutoCAD 3DFACE solids, Imperial Inches, +Z Up)
+    static func generateCombined3DDXF(scans: [SavedScan], wallThicknessInches: Float = 6.0) -> String {
+        var dxf = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n9\n$MEASUREMENT\n70\n0\n0\nENDSEC\n"
+        dxf += "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n"
+        dxf += createDXFLayer(name: "WALLS", colorIndex: 7)
+        dxf += createDXFLayer(name: "DOORS", colorIndex: 1)
+        dxf += createDXFLayer(name: "WINDOWS", colorIndex: 3)
+        dxf += createDXFLayer(name: "OBJECTS", colorIndex: 4)
+        dxf += createDXFLayer(name: "ELEVATION", colorIndex: 3)
+        for cat in EquipmentCategory.allCases { dxf += createDXFLayer(name: cat.dxfLayer, colorIndex: cat.dxfColorIndex) }
+        dxf += createDXFLayer(name: "LABELS", colorIndex: 2)
+        dxf += "0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
+        for scan in scans {
+            for room in scan.allRooms { dxf += room.generateGeometry3DDXF(wallThicknessInches: wallThicknessInches) }
+            dxf += generateEquipment3DDXF(equipment: scan.equipment, areaPrefix: scan.name)
+            dxf += generateSpotElevations3DDXF(scan.spotElevations)
+        }
+        return dxf + "0\nENDSEC\n0\nEOF\n"
+    }
+    
+    func generateGeometry3DDXF(wallThicknessInches: Float) -> String {
+        let wt = wallThicknessInches / Self.metersToInches
+        var out = ""
+        for wall in walls {
+            out += Self.create3DBox(transform: wall.transform, width: wall.dimensions.x, height: wall.dimensions.y, depth: wt, layer: "WALLS")
+        }
+        for door in doors {
+            out += Self.create3DBox(transform: door.transform, width: door.dimensions.x, height: door.dimensions.y, depth: wt, layer: "DOORS")
+        }
+        for window in windows {
+            out += Self.create3DBox(transform: window.transform, width: window.dimensions.x, height: window.dimensions.y, depth: max(0.0508, wt * 0.6), layer: "WINDOWS")
+        }
+        for object in objects {
+            out += Self.create3DBox(transform: object.transform, width: object.dimensions.x, height: object.dimensions.y, depth: object.dimensions.z, layer: "OBJECTS")
+        }
+        return out
+    }
+    
+    static func generateEquipment3DDXF(equipment: [TaggedEquipment], areaPrefix: String?) -> String {
+        let m2in = Self.metersToInches; var out = ""
+        for item in equipment {
+            let layer = item.category.dxfLayer
+            var transform = matrix_identity_float4x4
+            transform.columns.3 = SIMD4<Float>(item.worldPosition.x, item.worldPosition.y + item.dimensions.y / 2.0, item.worldPosition.z, 1.0)
+            out += create3DBox(transform: transform, width: item.dimensions.x, height: item.dimensions.y, depth: item.dimensions.z, layer: layer)
+            let p = toCAD3D(item.worldPosition, m2in: m2in)
+            let prefix = areaPrefix != nil ? "[\(areaPrefix!)] " : ""
+            out += createDXFText3D(position: SIMD3(p.x, p.y, p.z + (item.dimensions.y * m2in) + 2.0), text: "\(prefix)\(item.tagID) \(item.label)", height: 4.5, layer: "LABELS")
+        }
+        return out
+    }
+    
+    static func generateSpotElevations3DDXF(_ spots: [SpotElevation]) -> String {
+        let m2in = Self.metersToInches; var out = ""
+        for spot in spots {
+            let pt = toCAD3D(spot.worldPosition, m2in: m2in)
+            let r: Float = 3.0
+            out += createDXFLine3D(start: SIMD3(pt.x - r, pt.y, pt.z), end: SIMD3(pt.x + r, pt.y, pt.z), layer: "ELEVATION")
+            out += createDXFLine3D(start: SIMD3(pt.x, pt.y - r, pt.z), end: SIMD3(pt.x, pt.y + r, pt.z), layer: "ELEVATION")
+            let totalIn = (spot.worldPosition.y * m2in).rounded()
+            let absIn = Int(abs(totalIn))
+            out += createDXFText3D(position: SIMD3(pt.x + 4.0, pt.y + 4.0, pt.z), text: "\(spot.tagID) EL \(totalIn >= 0 ? "+" : "-")\(absIn / 12)'-\(absIn % 12)\"", height: 4.0, layer: "ELEVATION")
+        }
+        return out
+    }
+    
+    private static func toCAD3D(_ p: SIMD3<Float>, m2in: Float) -> SIMD3<Float> {
+        // Maps ARKit (X right, Y up, Z out/south) -> AutoCAD (X right, Y north = -Z, Z up = Y)
+        SIMD3<Float>(p.x * m2in, -p.z * m2in, p.y * m2in)
+    }
+    
+    private static func createDXFLine3D(start: SIMD3<Float>, end: SIMD3<Float>, layer: String) -> String {
+        "0\nLINE\n8\n\(layer)\n10\n\(start.x)\n20\n\(start.y)\n30\n\(start.z)\n11\n\(end.x)\n21\n\(end.y)\n31\n\(end.z)\n"
+    }
+    
+    private static func createDXFText3D(position: SIMD3<Float>, text: String, height: Float, layer: String) -> String {
+        "0\nTEXT\n8\n\(layer)\n10\n\(position.x)\n20\n\(position.y)\n30\n\(position.z)\n40\n\(height)\n1\n\(text)\n"
+    }
+    
+    private static func create3DFace(_ p1: SIMD3<Float>, _ p2: SIMD3<Float>, _ p3: SIMD3<Float>, _ p4: SIMD3<Float>, layer: String) -> String {
+        "0\n3DFACE\n8\n\(layer)\n" +
+        "10\n\(p1.x)\n20\n\(p1.y)\n30\n\(p1.z)\n" +
+        "11\n\(p2.x)\n21\n\(p2.y)\n31\n\(p2.z)\n" +
+        "12\n\(p3.x)\n22\n\(p3.y)\n32\n\(p3.z)\n" +
+        "13\n\(p4.x)\n23\n\(p4.y)\n33\n\(p4.z)\n"
+    }
+    
+    private static func create3DBox(transform: simd_float4x4, width: Float, height: Float, depth: Float, layer: String) -> String {
+        let m2in = Self.metersToInches
+        let hx = width / 2.0; let hy = height / 2.0; let hz = depth / 2.0
+        let localCorners = [
+            SIMD4<Float>(-hx, -hy, -hz, 1), SIMD4<Float>( hx, -hy, -hz, 1),
+            SIMD4<Float>( hx, -hy,  hz, 1), SIMD4<Float>(-hx, -hy,  hz, 1),
+            SIMD4<Float>(-hx,  hy, -hz, 1), SIMD4<Float>( hx,  hy, -hz, 1),
+            SIMD4<Float>( hx,  hy,  hz, 1), SIMD4<Float>(-hx,  hy,  hz, 1)
+        ]
+        let c = localCorners.map { w -> SIMD3<Float> in
+            let wp = transform * w
+            return toCAD3D(SIMD3<Float>(wp.x, wp.y, wp.z), m2in: m2in)
+        }
+        return create3DFace(c[0], c[1], c[2], c[3], layer: layer) + // Bottom
+               create3DFace(c[4], c[7], c[6], c[5], layer: layer) + // Top
+               create3DFace(c[0], c[4], c[5], c[1], layer: layer) + // Back
+               create3DFace(c[1], c[5], c[6], c[2], layer: layer) + // Right
+               create3DFace(c[2], c[6], c[7], c[3], layer: layer) + // Front
+               create3DFace(c[3], c[7], c[4], c[0], layer: layer)   // Left
     }
 }
 
@@ -2462,11 +2599,45 @@ struct MeshOverlayView: UIViewRepresentable {
 
             let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: [element])
 
-            // 25% opacity translucent cyan overlay
+            // Projected world-space cyan major/minor grid shader conforming to the LiDAR mesh
             let material = SCNMaterial()
-            material.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.25)
+            material.lightingModel = .constant
+            material.diffuse.contents = UIColor.clear
             material.isDoubleSided = true
             material.writesToDepthBuffer = false
+            material.blendMode = .alpha
+            
+            let surfaceShader = """
+            float3 worldPos = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+            float3 worldNormal = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+            float3 n = abs(worldNormal);
+            
+            // Triplanar UV selection so floors, walls, and slopes all keep crisp grids
+            float2 uv = (n.y >= n.x && n.y >= n.z) ? worldPos.xz : ((n.x >= n.z) ? worldPos.zy : worldPos.xy);
+            
+            // Convert world-space meters to feet (1 m = 3.28084 ft)
+            float2 uvFeet = uv * 3.28084;
+            
+            // Minor grid: 1 in (1/12 ft = 12 subdivisions per major 1 ft square)
+            float2 minorCoord = uvFeet * 12.0;
+            float2 minorGrid = abs(fract(minorCoord - 0.5) - 0.5) / max(fwidth(minorCoord), 1e-4);
+            float minorLine = 1.0 - min(min(minorGrid.x, minorGrid.y), 1.0);
+            
+            // Major grid: 1 ft
+            float2 majorCoord = uvFeet;
+            float2 majorGrid = abs(fract(majorCoord - 0.5) - 0.5) / (max(fwidth(majorCoord), 1e-4) * 2.2);
+            float majorLine = 1.0 - min(min(majorGrid.x, majorGrid.y), 1.0);
+            
+            float3 minorColor = float3(0.0, 0.72, 0.84);
+            float3 majorColor = float3(0.32, 0.96, 1.0);
+            
+            float alpha = max(minorLine * 0.45, majorLine * 0.95);
+            float3 color = mix(minorColor, majorColor, majorLine);
+            
+            _surface.diffuse = float4(color, alpha);
+            _surface.transparent = float4(alpha, alpha, alpha, 1.0);
+            """
+            material.shaderModifiers = [.surface: surfaceShader]
             geometry.materials = [material]
 
             return geometry
