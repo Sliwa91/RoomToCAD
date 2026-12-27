@@ -823,6 +823,8 @@ struct SavedScansSheet: View {
     
     @State private var showFileImporter = false
     @State private var showTwindoZipImporter = false
+    @State private var showRestoreBackupImporter = false
+    @State private var showClearLocalAlert = false
     @State private var showFolderPicker = false
     @State private var showChangeProjectLocationPicker = false
     @State private var showProjectSetupSheet = false
@@ -897,6 +899,26 @@ struct SavedScansSheet: View {
                         Label("Import Twindo Debug (.ZIP)", systemImage: "doc.zipper")
                     }
                     .foregroundColor(.indigo)
+                    
+                    Button {
+                        if let url = controller.exportProjectBackupZIP() {
+                            onExport(url)
+                        }
+                    } label: {
+                        Label("Backup Project to OneDrive (.ZIP)", systemImage: "icloud.and.arrow.up")
+                    }
+                    .foregroundColor(.blue)
+                    .disabled(controller.savedScans.isEmpty)
+                    
+                    Button { showRestoreBackupImporter = true } label: {
+                        Label("Restore Project Backup (.ZIP)", systemImage: "icloud.and.arrow.down")
+                    }
+                    .foregroundColor(.teal)
+                    
+                    Button(role: .destructive) { showClearLocalAlert = true } label: {
+                        Label("Free Up Space (Clear Local Scans)", systemImage: "trash")
+                    }
+                    .disabled(controller.savedScans.isEmpty)
                     
                     Picker("Active Room for New Scans", selection: $controller.activeRoomName) {
                         ForEach(controller.rooms, id: \.self) { room in
@@ -1131,6 +1153,19 @@ struct SavedScansSheet: View {
                 if case .success(let urls) = result, let first = urls.first {
                     controller.importTwindoDebugZip(from: first)
                 }
+            }
+            .fileImporter(isPresented: $showRestoreBackupImporter, allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    controller.restoreProjectBackupZIP(from: first)
+                }
+            }
+            .alert("Free Up Phone Space?", isPresented: $showClearLocalAlert) {
+                Button("Cancel", role: .cancel) { }
+                Button("Clear Local Scans", role: .destructive) {
+                    controller.clearLocalProjectScans()
+                }
+            } message: {
+                Text("Make sure you have already tapped 'Backup Project to OneDrive (.ZIP)' and saved the archive. This removes local copies of the active project's scans from your iPhone.")
             }
             .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                 if case .success(let urls) = result, let folder = urls.first {
@@ -1510,8 +1545,19 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         UserDefaults.standard.set(activeProjectID?.uuidString, forKey: activeProjectIDKey)
     }
     
+    private func resetWorkspaceForProjectSwitch() {
+        savedScans.removeAll()
+        activeLocks.removeAll()
+        currentEquipment.removeAll()
+        currentSpotElevations.removeAll()
+        rooms = ["Unassigned"]
+        activeRoomName = "Unassigned"
+        rescanTargetID = nil
+    }
+    
     func selectProject(id: UUID) {
         guard let idx = projects.firstIndex(where: { $0.id == id }) else { return }
+        resetWorkspaceForProjectSwitch()
         activeProjectID = id
         clientName = projects[idx].client
         clientSiteLocation = projects[idx].location
@@ -1607,6 +1653,7 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
                 bookmarkData: bookmark,
                 displayPath: rootURL.lastPathComponent
             )
+            resetWorkspaceForProjectSwitch()
             projects.append(record)
             activeProjectID = record.id
             persistProjects()
@@ -1812,13 +1859,15 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
             checkOutScan(scan)
         }
         rescanTargetID = scan.id
-        currentEquipment.removeAll()
-        currentSpotElevations.removeAll()
+        // Preserve previously tagged equipment and spot elevations during rescan
+        currentEquipment = scan.equipment
+        currentSpotElevations = scan.spotElevations
         let config = RoomCaptureSession.Configuration()
+        // Keep the AR session running in the same world coordinate space when possible
         roomCaptureView.captureSession.run(configuration: config)
         enableLiDARMeshReconstruction()
         isScanning = true; isPaused = false
-        statusMessage = "Rescanning \(scan.name) (Pass \(scan.passCount + 1))..."
+        statusMessage = "Continuing \(scan.name) (Pass \(scan.passCount + 1)) — \(scan.totalWallCount) walls, \(scan.equipment.count) eq loaded..."
     }
     
     func togglePause() {
@@ -1845,12 +1894,24 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
     
     func captureView(didPresent room: CapturedRoom, error: Error?) {
         if let targetID = rescanTargetID, let idx = savedScans.firstIndex(where: { $0.id == targetID }) {
-            savedScans[idx].extraRooms.append(room)
-            savedScans[idx].equipment.append(contentsOf: currentEquipment)
-            savedScans[idx].spotElevations.append(contentsOf: currentSpotElevations)
+            // Preserve the original capturedRoom and append the new pass as an extra room
+            if savedScans[idx].capturedRoom == nil {
+                savedScans[idx].capturedRoom = room
+            } else {
+                savedScans[idx].extraRooms.append(room)
+            }
+            // Merge equipment & spot elevations without duplicating previously loaded tags
+            let existingEquipIDs = Set(savedScans[idx].equipment.map { $0.id })
+            let newEquip = currentEquipment.filter { !existingEquipIDs.contains($0.id) }
+            savedScans[idx].equipment.append(contentsOf: newEquip)
+            
+            let existingSpotIDs = Set(savedScans[idx].spotElevations.map { $0.id })
+            let newSpots = currentSpotElevations.filter { !existingSpotIDs.contains($0.id) }
+            savedScans[idx].spotElevations.append(contentsOf: newSpots)
+            
             if let meshURL = pendingMeshObjURL { savedScans[idx].meshObjURL = meshURL }
             savedScans[idx].timestamp = Date()
-            statusMessage = "Updated \(savedScans[idx].name) (\(savedScans[idx].passCount) passes)"
+            statusMessage = "Updated \(savedScans[idx].name) (\(savedScans[idx].passCount) passes, \(savedScans[idx].totalWallCount) walls)"
             autoSaveToSyncFolder(savedScans[idx])
             checkInScan(savedScans[idx])
         } else {
@@ -2035,6 +2096,219 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
             capacity *= 2
         }
         return nil
+    }
+    
+    // MARK: Project Backup (.ZIP), Restore & Free Up Space (Zero External Dependencies)
+    func exportProjectBackupZIP() -> URL? {
+        guard !savedScans.isEmpty else {
+            statusMessage = "No scans in the active project to back up."
+            return nil
+        }
+        
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ProjectBackup_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            var entries: [(name: String, data: Data)] = []
+            
+            for scan in savedScans {
+                if let pkgURL = exportShareablePackage(for: scan),
+                   let pkgData = try? Data(contentsOf: pkgURL) {
+                    entries.append((name: "\(safeBaseName(for: scan)).roomcad", data: pkgData))
+                }
+            }
+            
+            guard !entries.isEmpty else {
+                try? fm.removeItem(at: tempDir)
+                statusMessage = "Failed to package project scans."
+                return nil
+            }
+            
+            let rawProjName = activeProject?.name ?? (clientName.isEmpty ? "RoomToCAD_Project" : clientName)
+            let safeProj = sanitizeFolderName(rawProjName).replacingOccurrences(of: " ", with: "_")
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            let dateStr = formatter.string(from: Date())
+            
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+            let zipURL = docs.appendingPathComponent("\(safeProj)_Backup_\(dateStr).zip")
+            try? fm.removeItem(at: zipURL)
+            
+            let zipData = Self.createZipArchive(entries: entries)
+            try zipData.write(to: zipURL, options: .atomic)
+            try? fm.removeItem(at: tempDir)
+            
+            DispatchQueue.main.async {
+                self.statusMessage = "Backup ready: \(zipURL.lastPathComponent) (\(entries.count) scan(s))"
+            }
+            return zipURL
+        } catch {
+            try? fm.removeItem(at: tempDir)
+            DispatchQueue.main.async {
+                self.statusMessage = "Backup failed: \(error.localizedDescription)"
+            }
+            return nil
+        }
+    }
+    
+    func restoreProjectBackupZIP(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        
+        DispatchQueue.main.async {
+            self.statusMessage = "Restoring project backup..."
+        }
+        
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ProjectRestore_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        
+        do {
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let zipData = try Data(contentsOf: url)
+            let extracted = try Self.extractZipEntries(from: zipData, to: tempDir)
+            let roomcadFiles = extracted.filter { $0.pathExtension.lowercased() == "roomcad" }
+            
+            guard !roomcadFiles.isEmpty else {
+                try? fm.removeItem(at: tempDir)
+                DispatchQueue.main.async {
+                    self.statusMessage = "No .roomcad scans found inside \(url.lastPathComponent)."
+                }
+                return
+            }
+            
+            resetWorkspaceForProjectSwitch()
+            for fileURL in roomcadFiles {
+                importShareablePackage(from: fileURL)
+            }
+            try? fm.removeItem(at: tempDir)
+            
+            DispatchQueue.main.async {
+                self.statusMessage = "Restored \(roomcadFiles.count) scan(s) from \(url.lastPathComponent)."
+            }
+        } catch {
+            try? fm.removeItem(at: tempDir)
+            DispatchQueue.main.async {
+                self.statusMessage = "Restore failed: \(error.localizedDescription)"
+            }
+        }
+    }
+    
+    func clearLocalProjectScans() {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        var deletedCount = 0
+        
+        for scan in savedScans {
+            let base = safeBaseName(for: scan)
+            let candidates = [
+                docs.appendingPathComponent("\(base).roomcad"),
+                scan.importedModelURL,
+                scan.meshObjURL
+            ].compactMap { $0 }
+            for fileURL in candidates where fm.fileExists(atPath: fileURL.path) {
+                try? fm.removeItem(at: fileURL)
+                deletedCount += 1
+            }
+        }
+        
+        // Also clear local sync folder files if it's inside app Documents (never touch external iCloud folders unexpectedly)
+        if let folderURL = syncFolderURL, folderURL.path.hasPrefix(docs.path) {
+            if let enumerator = fm.enumerator(at: folderURL, includingPropertiesForKeys: nil) {
+                for case let f as URL in enumerator where ["roomcad", "lock", "obj"].contains(f.pathExtension.lowercased()) {
+                    try? fm.removeItem(at: f)
+                }
+            }
+        }
+        
+        resetWorkspaceForProjectSwitch()
+        DispatchQueue.main.async {
+            self.statusMessage = "Cleared local scans (\(deletedCount) file(s) removed). Restore anytime from OneDrive backup."
+        }
+    }
+    
+    /// Pure-Swift zero-dependency ZIP writer using Stored (method 0) entries with CRC-32.
+    private static func createZipArchive(entries: [(name: String, data: Data)]) -> Data {
+        var archive = Data()
+        var centralDirectory = Data()
+        var localOffset: UInt32 = 0
+        
+        func appendUInt16(_ target: inout Data, _ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { target.append(contentsOf: $0) }
+        }
+        func appendUInt32(_ target: inout Data, _ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { target.append(contentsOf: $0) }
+        }
+        func crc32(_ data: Data) -> UInt32 {
+            var crc: UInt32 = 0xFFFFFFFF
+            for byte in data {
+                crc ^= UInt32(byte)
+                for _ in 0..<8 {
+                    let mask = (crc & 1) != 0 ? UInt32(0xEDB88320) : 0
+                    crc = (crc >> 1) ^ mask
+                }
+            }
+            return ~crc
+        }
+        
+        for entry in entries {
+            let nameData = Data(entry.name.utf8)
+            let checksum = crc32(entry.data)
+            let size = UInt32(entry.data.count)
+            
+            // Local file header (0x04034b50)
+            appendUInt32(&archive, 0x04034b50)
+            appendUInt16(&archive, 20)        // version needed
+            appendUInt16(&archive, 0)         // flags
+            appendUInt16(&archive, 0)         // method: Stored (0)
+            appendUInt16(&archive, 0)         // mod time
+            appendUInt16(&archive, 0)         // mod date
+            appendUInt32(&archive, checksum)
+            appendUInt32(&archive, size)      // compressed size
+            appendUInt32(&archive, size)      // uncompressed size
+            appendUInt16(&archive, UInt16(nameData.count))
+            appendUInt16(&archive, 0)         // extra length
+            archive.append(nameData)
+            archive.append(entry.data)
+            
+            // Central directory header (0x02014b50)
+            appendUInt32(&centralDirectory, 0x02014b50)
+            appendUInt16(&centralDirectory, 20) // version made by
+            appendUInt16(&centralDirectory, 20) // version needed
+            appendUInt16(&centralDirectory, 0)  // flags
+            appendUInt16(&centralDirectory, 0)  // method: Stored (0)
+            appendUInt16(&centralDirectory, 0)  // mod time
+            appendUInt16(&centralDirectory, 0)  // mod date
+            appendUInt32(&centralDirectory, checksum)
+            appendUInt32(&centralDirectory, size)
+            appendUInt32(&centralDirectory, size)
+            appendUInt16(&centralDirectory, UInt16(nameData.count))
+            appendUInt16(&centralDirectory, 0)  // extra length
+            appendUInt16(&centralDirectory, 0)  // comment length
+            appendUInt16(&centralDirectory, 0)  // disk number
+            appendUInt16(&centralDirectory, 0)  // internal attrs
+            appendUInt32(&centralDirectory, 0)  // external attrs
+            appendUInt32(&centralDirectory, localOffset)
+            centralDirectory.append(nameData)
+            
+            localOffset = UInt32(archive.count)
+        }
+        
+        let cdOffset = UInt32(archive.count)
+        let cdSize = UInt32(centralDirectory.count)
+        archive.append(centralDirectory)
+        
+        // End of central directory record (0x06054b50)
+        appendUInt32(&archive, 0x06054b50)
+        appendUInt16(&archive, 0)
+        appendUInt16(&archive, 0)
+        appendUInt16(&archive, UInt16(entries.count))
+        appendUInt16(&archive, UInt16(entries.count))
+        appendUInt32(&archive, cdSize)
+        appendUInt32(&archive, cdOffset)
+        appendUInt16(&archive, 0)
+        return archive
     }
     
     func importExternalScan(from url: URL) {
