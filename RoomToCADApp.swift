@@ -2,10 +2,12 @@ import SwiftUI
 import RoomPlan
 import ARKit
 import RealityKit
+import SceneKit
 import Vision
 import CoreML
 import QuickLook
 import UniformTypeIdentifiers
+import ZIPFoundation
 
 // MARK: - 1. Equipment Categories, Presets & Data Models
 enum EquipmentCategory: String, CaseIterable, Identifiable {
@@ -467,7 +469,7 @@ struct SavedScan: Identifiable {
     var passCount: Int { isImported ? 1 : allRooms.count }
 }
 
-// MARK: - Portable .roomcad Sharing & Lock Models
+// MARK: - Portable .roomcad Sharing, Lock & Project Models
 struct SharedScanPackage: Codable {
     var version: Int = 1
     var name: String
@@ -503,6 +505,16 @@ struct ScanLockInfo: Codable, Equatable {
     var timestamp: Date
 }
 
+struct ProjectRecord: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var name: String               // e.g. "Client - Site - Division"
+    var client: String
+    var location: String
+    var division: String
+    var bookmarkData: Data?        // Security-scoped bookmark for THIS project's folder
+    var displayPath: String        // Human-readable folder name
+}
+
 // MARK: - 2. Main App Entry Point
 @main
 struct RoomToCADApp: App {
@@ -522,6 +534,7 @@ struct ContentView: View {
     @State private var showEmployeeIDSheet = false
     @State private var showProjectSetupSheet = false
     @State private var showCreateRoomSheet = false
+    @State private var showMeshOverlay: Bool = true
     @State private var wallThicknessInches: Double = 6.0
     
     @State private var selectedCategory: EquipmentCategory = .electrical
@@ -540,6 +553,13 @@ struct ContentView: View {
                         }
                     }
                 }
+            )
+            .edgesIgnoringSafeArea(.all)
+            
+            // Live 25% opacity LiDAR mesh overlay
+            MeshOverlayView(
+                arSession: controller.roomCaptureView.captureSession.arSession,
+                isVisible: controller.isScanning && showMeshOverlay
             )
             .edgesIgnoringSafeArea(.all)
             
@@ -578,7 +598,7 @@ struct ContentView: View {
                 .padding(.top, 50)
                 
                 if controller.isScanning && !controller.isPaused {
-                    HStack {
+                    HStack(spacing: 8) {
                         Button {
                             controller.isSpotElevationMode.toggle()
                         } label: {
@@ -593,6 +613,22 @@ struct ContentView: View {
                             .foregroundColor(.white)
                             .cornerRadius(14)
                         }
+                        
+                        Button {
+                            showMeshOverlay.toggle()
+                        } label: {
+                            Label(
+                                showMeshOverlay ? "Mesh 25% ON" : "Mesh OFF",
+                                systemImage: "square.grid.3x3.fill"
+                            )
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(showMeshOverlay ? Color.cyan : Color.black.opacity(0.65))
+                            .foregroundColor(.white)
+                            .cornerRadius(14)
+                        }
+                        
                         Spacer()
                     }
                     .padding(.horizontal)
@@ -719,8 +755,11 @@ struct ContentView: View {
             }
         }
         .onOpenURL { url in
-            if url.pathExtension.lowercased() == "roomcad" {
+            let ext = url.pathExtension.lowercased()
+            if ext == "roomcad" {
                 controller.importShareablePackage(from: url)
+            } else if ext == "zip" {
+                controller.importTwindoDebugZip(from: url)
             } else {
                 controller.importExternalScan(from: url)
             }
@@ -773,13 +812,15 @@ struct SavedScansSheet: View {
     @Environment(\.dismiss) private var dismiss
     
     @State private var showFileImporter = false
+    @State private var showTwindoZipImporter = false
     @State private var showFolderPicker = false
+    @State private var showChangeProjectLocationPicker = false
     @State private var showProjectSetupSheet = false
     @State private var showCreateRoomSheet = false
     
     private var supportedImportTypes: [UTType] {
-        var types: [UTType] = [.usdz]
-        for ext in ["roomcad", "obj", "stl", "ply", "dae", "dxf"] {
+        var types: [UTType] = [.usdz, .zip]
+        for ext in ["roomcad", "obj", "stl", "ply", "dae", "dxf", "zip"] {
             if let t = UTType(filenameExtension: ext) {
                 types.append(t)
             }
@@ -794,6 +835,27 @@ struct SavedScansSheet: View {
                     TextField("Your Name (shown on check-out)", text: $controller.userName)
                         .textFieldStyle(.roundedBorder)
                         .font(.caption)
+                    
+                    if !controller.projects.isEmpty {
+                        Picker("Active Project", selection: Binding(
+                            get: { controller.activeProjectID ?? controller.projects.first!.id },
+                            set: { controller.selectProject(id: $0) }
+                        )) {
+                            ForEach(controller.projects) { proj in
+                                Text(proj.name).tag(proj.id)
+                            }
+                        }
+                        .font(.caption)
+                        
+                        if let active = controller.activeProject {
+                            Button {
+                                showChangeProjectLocationPicker = true
+                            } label: {
+                                Label("Change Save Location (\(active.displayPath))", systemImage: "folder.badge.gearshape")
+                                    .font(.caption)
+                            }
+                        }
+                    }
                     
                     if let folder = controller.syncFolderURL {
                         HStack {
@@ -820,6 +882,11 @@ struct SavedScansSheet: View {
                     Button { showCreateRoomSheet = true } label: {
                         Label("Create Room / Area", systemImage: "plus.rectangle.on.folder")
                     }
+                    
+                    Button { showTwindoZipImporter = true } label: {
+                        Label("Import Twindo Debug (.ZIP)", systemImage: "doc.zipper")
+                    }
+                    .foregroundColor(.indigo)
                     
                     Picker("Active Room for New Scans", selection: $controller.activeRoomName) {
                         ForEach(controller.rooms, id: \.self) { room in
@@ -1028,16 +1095,29 @@ struct SavedScansSheet: View {
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: supportedImportTypes, allowsMultipleSelection: false) { result in
                 if case .success(let urls) = result, let first = urls.first {
-                    if first.pathExtension.lowercased() == "roomcad" {
+                    let ext = first.pathExtension.lowercased()
+                    if ext == "roomcad" {
                         controller.importShareablePackage(from: first)
+                    } else if ext == "zip" {
+                        controller.importTwindoDebugZip(from: first)
                     } else {
                         controller.importExternalScan(from: first)
                     }
                 }
             }
+            .fileImporter(isPresented: $showTwindoZipImporter, allowedContentTypes: [.zip], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let first = urls.first {
+                    controller.importTwindoDebugZip(from: first)
+                }
+            }
             .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
                 if case .success(let urls) = result, let folder = urls.first {
                     controller.saveSyncFolder(folder)
+                }
+            }
+            .fileImporter(isPresented: $showChangeProjectLocationPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let folder = urls.first, let activeID = controller.activeProjectID {
+                    controller.updateProjectSaveLocation(for: activeID, to: folder)
                 }
             }
             .sheet(isPresented: $showProjectSetupSheet) {
@@ -1269,7 +1349,7 @@ struct ScanPreviewView: View {
     }
 }
 
-// MARK: - 5. Controller (Session, Sync, Locks, Employee ID, Project/Room, Spot Elevations, ARMesh OBJ & CSV)
+// MARK: - 5. Controller (Session, Projects, Sync, Locks, Employee ID, Spot Elevations, ARMesh OBJ & CSV)
 class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate, RoomCaptureSessionDelegate {
     @Published var savedScans: [SavedScan] = []
     @Published var currentEquipment: [TaggedEquipment] = []
@@ -1282,9 +1362,18 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
     
     @Published var syncFolderURL: URL? = nil
     @Published var activeLocks: [String: ScanLockInfo] = [:]
+    @Published var projects: [ProjectRecord] = []
+    @Published var activeProjectID: UUID? = nil
+    
     private let syncBookmarkKey = "RoomToCAD_SyncFolderBookmark"
+    private let projectsKey = "RoomToCAD_ProjectsList"
+    private let activeProjectIDKey = "RoomToCAD_ActiveProjectID"
     private var pendingMeshObjURL: URL? = nil
     private var elevationCounter: Int = 1
+    
+    var activeProject: ProjectRecord? {
+        projects.first(where: { $0.id == activeProjectID })
+    }
     
     @Published var employeeID: String = UserDefaults.standard.string(forKey: "RoomToCAD_EmployeeID") ?? "" {
         didSet { UserDefaults.standard.set(employeeID.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "RoomToCAD_EmployeeID") }
@@ -1332,7 +1421,7 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         roomCaptureView.delegate = self
         roomCaptureView.captureSession.delegate = self
         setupCoreMLModel()
-        loadSavedSyncFolder()
+        loadProjects()
     }
     
     // Required by NSCoding (inherited from RoomCaptureViewDelegate)
@@ -1341,7 +1430,7 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         roomCaptureView.delegate = self
         roomCaptureView.captureSession.delegate = self
         setupCoreMLModel()
-        loadSavedSyncFolder()
+        loadProjects()
     }
     
     func encode(with coder: NSCoder) {
@@ -1375,14 +1464,92 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         return String(format: "%@-%02d", category.tagPrefix, count)
     }
     
-    // Project & Room/Area Management
+    // Multi-Project & Per-Project Save Location Management
+    func loadProjects() {
+        if let data = UserDefaults.standard.data(forKey: projectsKey),
+           let decoded = try? JSONDecoder().decode([ProjectRecord].self, from: data) {
+            self.projects = decoded
+        }
+        if let idStr = UserDefaults.standard.string(forKey: activeProjectIDKey),
+           let id = UUID(uuidString: idStr),
+           projects.contains(where: { $0.id == id }) {
+            selectProject(id: id)
+        } else if let first = projects.first {
+            selectProject(id: first.id)
+        } else {
+            loadSavedSyncFolder()
+        }
+    }
+    
+    private func persistProjects() {
+        if let data = try? JSONEncoder().encode(projects) {
+            UserDefaults.standard.set(data, forKey: projectsKey)
+        }
+        UserDefaults.standard.set(activeProjectID?.uuidString, forKey: activeProjectIDKey)
+    }
+    
+    func selectProject(id: UUID) {
+        guard let idx = projects.firstIndex(where: { $0.id == id }) else { return }
+        activeProjectID = id
+        clientName = projects[idx].client
+        clientSiteLocation = projects[idx].location
+        clientDivision = projects[idx].division
+        
+        if let bookmark = projects[idx].bookmarkData {
+            var isStale = false
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) {
+                if isStale {
+                    updateProjectSaveLocation(for: id, to: url)
+                } else {
+                    syncFolderURL = url
+                    syncFromFolder()
+                }
+            }
+        } else {
+            syncFolderURL = nil
+        }
+        persistProjects()
+    }
+    
+    func updateProjectSaveLocation(for projectID: UUID, to folderURL: URL) {
+        let accessed = folderURL.startAccessingSecurityScopedResource()
+        defer { if accessed { folderURL.stopAccessingSecurityScopedResource() } }
+        
+        guard let idx = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let projectFolderName = projects[idx].name
+        let targetURL = folderURL.appendingPathComponent(projectFolderName, isDirectory: true)
+        let fm = FileManager.default
+        
+        do {
+            if !fm.fileExists(atPath: targetURL.path) {
+                try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
+            }
+            let bookmark = try targetURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            projects[idx].bookmarkData = bookmark
+            projects[idx].displayPath = folderURL.lastPathComponent
+            persistProjects()
+            
+            if activeProjectID == projectID {
+                DispatchQueue.main.async {
+                    self.syncFolderURL = targetURL
+                    self.statusMessage = "Save location updated for \(projectFolderName)"
+                }
+                syncFromFolder()
+            }
+        } catch {
+            DispatchQueue.main.async {
+                self.statusMessage = "Failed to set save location: \(error.localizedDescription)"
+            }
+        }
+    }
+    
     func formattedProjectFolderName(client: String, location: String, division: String) -> String {
         [sanitizeFolderName(client), sanitizeFolderName(location), sanitizeFolderName(division)]
             .filter { !$0.isEmpty }
             .joined(separator: " - ")
     }
     
-    func createProjectFolder(client: String, location: String, division: String) {
+    func createProjectFolder(client: String, location: String, division: String, baseFolder: URL? = nil) {
         let folderName = formattedProjectFolderName(client: client, location: location, division: division)
         guard !folderName.isEmpty else {
             statusMessage = "Enter Client Name, Site Location, and Division."
@@ -1391,23 +1558,38 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         clientName = client; clientSiteLocation = location; clientDivision = division
         
         let fm = FileManager.default
-        let baseURL: URL
+        let rootURL: URL
         var accessed = false
-        if let linkedURL = syncFolderURL {
+        if let chosen = baseFolder {
+            accessed = chosen.startAccessingSecurityScopedResource()
+            rootURL = chosen
+        } else if let linkedURL = syncFolderURL {
             accessed = linkedURL.startAccessingSecurityScopedResource()
-            baseURL = linkedURL
+            rootURL = linkedURL
         } else {
-            baseURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+            rootURL = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
         }
-        defer { if accessed { baseURL.stopAccessingSecurityScopedResource() } }
+        defer { if accessed { rootURL.stopAccessingSecurityScopedResource() } }
         
-        let projectURL = baseURL.appendingPathComponent(folderName, isDirectory: true)
+        let projectURL = rootURL.appendingPathComponent(folderName, isDirectory: true)
         do {
             if !fm.fileExists(atPath: projectURL.path) {
                 try fm.createDirectory(at: projectURL, withIntermediateDirectories: true)
             }
+            let bookmark = try projectURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            let record = ProjectRecord(
+                name: folderName,
+                client: client,
+                location: location,
+                division: division,
+                bookmarkData: bookmark,
+                displayPath: rootURL.lastPathComponent
+            )
+            projects.append(record)
+            activeProjectID = record.id
+            persistProjects()
             saveSyncFolder(projectURL)
-            DispatchQueue.main.async { self.statusMessage = "Project folder ready: \(folderName)" }
+            DispatchQueue.main.async { self.statusMessage = "Created project: \(folderName)" }
         } catch {
             DispatchQueue.main.async { self.statusMessage = "Folder creation failed: \(error.localizedDescription)" }
         }
@@ -1669,7 +1851,86 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         pendingMeshObjURL = nil
     }
     
-    // Imports & .roomcad Packaging
+    // Imports, Twindo Debug .ZIP & .roomcad Packaging
+    func importTwindoDebugZip(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let extractDir = fm.temporaryDirectory.appendingPathComponent("TwindoImport_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        
+        do {
+            try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            try fm.unzipItem(at: url, to: extractDir)
+            
+            guard let enumerator = fm.enumerator(at: extractDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+                DispatchQueue.main.async { self.statusMessage = "Failed to read contents of \(url.lastPathComponent)." }
+                return
+            }
+            
+            var importedRoomcad = 0
+            var importedModels = 0
+            
+            for case let fileURL as URL in enumerator {
+                let ext = fileURL.pathExtension.lowercased()
+                
+                if ext == "roomcad" {
+                    importShareablePackage(from: fileURL)
+                    importedRoomcad += 1
+                } else if ext == "json",
+                          let data = try? Data(contentsOf: fileURL),
+                          let decodedRoom = try? JSONDecoder().decode(CapturedRoom.self, from: data) {
+                    let scanName = "\(baseName)_\(fileURL.deletingPathExtension().lastPathComponent)"
+                    let newScan = SavedScan(
+                        name: scanName,
+                        timestamp: Date(),
+                        capturedRoom: decodedRoom,
+                        roomName: activeRoomName
+                    )
+                    DispatchQueue.main.async {
+                        self.savedScans.append(newScan)
+                        self.autoSaveToSyncFolder(newScan)
+                    }
+                    importedModels += 1
+                } else if ["usdz", "obj", "stl", "ply", "dae"].contains(ext) {
+                    let destURL = docs.appendingPathComponent("Twindo_\(UUID().uuidString.prefix(6))_\(fileURL.lastPathComponent)")
+                    try? fm.copyItem(at: fileURL, to: destURL)
+                    let scanName = fileURL.deletingPathExtension().lastPathComponent
+                    let newScan = SavedScan(
+                        name: scanName,
+                        timestamp: Date(),
+                        importedModelURL: destURL,
+                        roomName: activeRoomName,
+                        meshObjURL: (ext == "obj" ? destURL : nil)
+                    )
+                    DispatchQueue.main.async {
+                        self.savedScans.append(newScan)
+                        self.autoSaveToSyncFolder(newScan)
+                    }
+                    importedModels += 1
+                }
+            }
+            
+            try? fm.removeItem(at: extractDir)
+            
+            let total = importedRoomcad + importedModels
+            DispatchQueue.main.async {
+                if total > 0 {
+                    self.statusMessage = "Imported \(total) file(s) from \(url.lastPathComponent)"
+                } else {
+                    self.statusMessage = "No supported scan files (.usdz, .obj, .json, .roomcad) found in zip."
+                }
+            }
+        } catch {
+            try? fm.removeItem(at: extractDir)
+            DispatchQueue.main.async {
+                self.statusMessage = "Zip import failed: \(error.localizedDescription)"
+            }
+        }
+    }
+    
     func importExternalScan(from url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
@@ -2064,6 +2325,8 @@ struct ProjectFolderSetupSheet: View {
     @State private var clientName = ""
     @State private var siteLocation = ""
     @State private var division = ""
+    @State private var selectedBaseFolder: URL? = nil
+    @State private var showLocationPicker = false
     
     private var previewName: String { controller.formattedProjectFolderName(client: clientName, location: siteLocation, division: division) }
     private var isValid: Bool { !clientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !siteLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !division.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -2076,6 +2339,21 @@ struct ProjectFolderSetupSheet: View {
                     TextField("Client Site Location", text: $siteLocation)
                     TextField("Client Division", text: $division)
                 }
+                Section(header: Text("Project Save Location")) {
+                    HStack {
+                        Label(
+                            selectedBaseFolder?.lastPathComponent ?? "Default (App Documents)",
+                            systemImage: "folder.fill"
+                        )
+                        .foregroundColor(selectedBaseFolder == nil ? .secondary : .blue)
+                        .lineLimit(1)
+                        Spacer()
+                        Button(selectedBaseFolder == nil ? "Choose..." : "Change") {
+                            showLocationPicker = true
+                        }
+                        .font(.caption.bold())
+                    }
+                }
                 Section(header: Text("Folder Name Preview")) {
                     Text(previewName.isEmpty ? "Client Name - Client Site Location - Client Division" : previewName)
                         .font(.subheadline.bold()).foregroundColor(isValid ? .primary : .secondary)
@@ -2086,9 +2364,19 @@ struct ProjectFolderSetupSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create Folder") {
-                        controller.createProjectFolder(client: clientName, location: siteLocation, division: division)
+                        controller.createProjectFolder(
+                            client: clientName,
+                            location: siteLocation,
+                            division: division,
+                            baseFolder: selectedBaseFolder
+                        )
                         dismiss(); onCreated?()
                     }.disabled(!isValid)
+                }
+            }
+            .fileImporter(isPresented: $showLocationPicker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+                if case .success(let urls) = result, let folder = urls.first {
+                    selectedBaseFolder = folder
                 }
             }
             .onAppear { clientName = controller.clientName; siteLocation = controller.clientSiteLocation; division = controller.clientDivision }
@@ -2121,6 +2409,140 @@ struct CreateRoomSheet: View {
 }
 
 // MARK: - 8. UIKit Bridge & Helpers
+struct MeshOverlayView: UIViewRepresentable {
+    let arSession: ARSession
+    var isVisible: Bool
+
+    func makeUIView(context: Context) -> SCNView {
+        let scnView = SCNView()
+        scnView.backgroundColor = .clear
+        scnView.isUserInteractionEnabled = false // Allow taps to pass through to RoomCaptureView
+        scnView.scene = SCNScene()
+        scnView.autoenablesDefaultLighting = true
+        scnView.isHidden = !isVisible
+        
+        context.coordinator.startUpdating(session: arSession, in: scnView)
+        return scnView
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {
+        uiView.isHidden = !isVisible
+        if !isVisible {
+            context.coordinator.clearNodes(in: uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
+        coordinator.stopUpdating()
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    class Coordinator {
+        private var timer: Timer?
+        private var meshNodes: [UUID: SCNNode] = [:]
+
+        func startUpdating(session: ARSession, in scnView: SCNView) {
+            stopUpdating()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self, weak scnView] _ in
+                guard let self = self, let scnView = scnView, !scnView.isHidden,
+                      let frame = session.currentFrame, let root = scnView.scene?.rootNode else { return }
+
+                if let cameraNode = scnView.pointOfView {
+                    cameraNode.simdTransform = frame.camera.transform
+                    cameraNode.camera?.projectionTransform = SCNMatrix4(frame.camera.projectionMatrix(for: .portrait, viewportSize: scnView.bounds.size, zNear: 0.01, zFar: 100.0))
+                } else {
+                    let cam = SCNCamera()
+                    cam.zNear = 0.01
+                    cam.zFar = 100.0
+                    let camNode = SCNNode()
+                    camNode.camera = cam
+                    camNode.simdTransform = frame.camera.transform
+                    root.addChildNode(camNode)
+                    scnView.pointOfView = camNode
+                }
+
+                let currentAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
+                let activeIDs = Set(currentAnchors.map { $0.identifier })
+
+                for anchor in currentAnchors {
+                    if let existing = self.meshNodes[anchor.identifier] {
+                        existing.simdTransform = anchor.transform
+                        existing.geometry = self.buildGeometry(from: anchor.geometry)
+                    } else {
+                        let node = SCNNode(geometry: self.buildGeometry(from: anchor.geometry))
+                        node.simdTransform = anchor.transform
+                        root.addChildNode(node)
+                        self.meshNodes[anchor.identifier] = node
+                    }
+                }
+
+                for (id, node) in self.meshNodes where !activeIDs.contains(id) {
+                    node.removeFromParentNode()
+                    self.meshNodes.removeValue(forKey: id)
+                }
+            }
+        }
+
+        func stopUpdating() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        func clearNodes(in scnView: SCNView) {
+            for (_, node) in meshNodes {
+                node.removeFromParentNode()
+            }
+            meshNodes.removeAll()
+        }
+
+        private func buildGeometry(from meshGeometry: ARMeshGeometry) -> SCNGeometry {
+            let vertices = meshGeometry.vertices
+            let normals = meshGeometry.normals
+            let faces = meshGeometry.faces
+
+            let vertexSource = SCNGeometrySource(
+                buffer: vertices.buffer,
+                vertexFormat: vertices.format,
+                semantic: .vertex,
+                vertexCount: vertices.count,
+                dataOffset: vertices.offset,
+                dataStride: vertices.stride
+            )
+
+            let normalSource = SCNGeometrySource(
+                buffer: normals.buffer,
+                vertexFormat: normals.format,
+                semantic: .normal,
+                vertexCount: normals.count,
+                dataOffset: normals.offset,
+                dataStride: normals.stride
+            )
+
+            let indexData = Data(bytes: faces.buffer.contents(), count: faces.buffer.length)
+            let element = SCNGeometryElement(
+                data: indexData,
+                primitiveType: .triangles,
+                primitiveCount: faces.count,
+                bytesPerIndex: faces.bytesPerIndex
+            )
+
+            let geometry = SCNGeometry(sources: [vertexSource, normalSource], elements: [element])
+
+            // 25% opacity translucent cyan overlay
+            let material = SCNMaterial()
+            material.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.25)
+            material.isDoubleSided = true
+            material.writesToDepthBuffer = false
+            geometry.materials = [material]
+
+            return geometry
+        }
+    }
+}
+
 struct USDZPreviewView: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> QLPreviewController {
