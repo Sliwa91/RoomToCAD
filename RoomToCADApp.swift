@@ -7,6 +7,7 @@ import Vision
 import CoreML
 import QuickLook
 import UniformTypeIdentifiers
+import Compression
 
 // MARK: - 1. Equipment Categories, Presets & Data Models
 enum EquipmentCategory: String, CaseIterable, Identifiable {
@@ -1872,14 +1873,168 @@ class RoomCaptureController: NSObject, ObservableObject, RoomCaptureViewDelegate
         pendingMeshObjURL = nil
     }
     
-    // Imports, Twindo Debug .ZIP & .roomcad Packaging (Zero External Dependencies)
+    // Imports, Twindo Debug .ZIP & .roomcad Packaging (Zero External Dependencies via Apple Compression)
     func importTwindoDebugZip(from url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         
         DispatchQueue.main.async {
-            self.statusMessage = "Unzip the .zip in the Files app first, then import the .usdz, .obj, .json, or .roomcad file inside."
+            self.statusMessage = "Extracting Twindo .zip..."
         }
+        
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TwindoExtract_\(UUID().uuidString.prefix(8))", isDirectory: true)
+        
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let zipData = try Data(contentsOf: url)
+            let extractedFiles = try Self.extractZipEntries(from: zipData, to: tempDir)
+            
+            var importedCount = 0
+            var skippedCount = 0
+            let decoder = JSONDecoder()
+            
+            for fileURL in extractedFiles {
+                let ext = fileURL.pathExtension.lowercased()
+                let baseName = fileURL.deletingPathExtension().lastPathComponent
+                
+                if ext == "roomcad" {
+                    importShareablePackage(from: fileURL)
+                    importedCount += 1
+                } else if ext == "json" {
+                    // Attempt to decode Apple RoomPlan CapturedRoom JSON
+                    if let data = try? Data(contentsOf: fileURL),
+                       let room = try? decoder.decode(CapturedRoom.self, from: data) {
+                        let newScan = SavedScan(
+                            name: baseName,
+                            timestamp: Date(),
+                            capturedRoom: room,
+                            roomName: activeRoomName
+                        )
+                        DispatchQueue.main.async {
+                            self.savedScans.append(newScan)
+                            self.autoSaveToSyncFolder(newScan)
+                        }
+                        importedCount += 1
+                    } else {
+                        skippedCount += 1
+                    }
+                } else if ["usdz", "obj", "stl", "ply", "dae", "dxf"].contains(ext) {
+                    importExternalScan(from: fileURL)
+                    importedCount += 1
+                }
+            }
+            
+            try? FileManager.default.removeItem(at: tempDir)
+            
+            DispatchQueue.main.async {
+                if importedCount > 0 {
+                    self.statusMessage = "Extracted & imported \(importedCount) item(s) from \(url.lastPathComponent)."
+                } else {
+                    self.statusMessage = "No supported .usdz, .obj, .roomcad, or CapturedRoom .json found in \(url.lastPathComponent)."
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tempDir)
+            DispatchQueue.main.async {
+                self.statusMessage = "ZIP extract failed: \(error.localizedDescription)"
+            }
+        }
+    }
+    
+    /// Pure-Swift zero-dependency ZIP parser supporting Stored (0) and Deflate (8) entries.
+    private static func extractZipEntries(from data: Data, to destinationDir: URL) throws -> [URL] {
+        var results: [URL] = []
+        let bytes = [UInt8](data)
+        let count = bytes.count
+        var offset = 0
+        
+        func readUInt16(_ idx: Int) -> UInt16 {
+            guard idx + 1 < count else { return 0 }
+            return UInt16(bytes[idx]) | (UInt16(bytes[idx + 1]) << 8)
+        }
+        func readUInt32(_ idx: Int) -> UInt32 {
+            guard idx + 3 < count else { return 0 }
+            return UInt32(bytes[idx]) |
+                   (UInt32(bytes[idx + 1]) << 8) |
+                   (UInt32(bytes[idx + 2]) << 16) |
+                   (UInt32(bytes[idx + 3]) << 24)
+        }
+        
+        // Local file header signature: 0x04034b50
+        while offset + 30 <= count {
+            let sig = readUInt32(offset)
+            if sig != 0x04034b50 { break }
+            
+            let method = readUInt16(offset + 8)
+            let compressedSize = Int(readUInt32(offset + 18))
+            let uncompressedSize = Int(readUInt32(offset + 22))
+            let nameLen = Int(readUInt16(offset + 26))
+            let extraLen = Int(readUInt16(offset + 28))
+            
+            let nameStart = offset + 30
+            let nameEnd = nameStart + nameLen
+            let dataStart = nameEnd + extraLen
+            let dataEnd = dataStart + compressedSize
+            guard nameEnd <= count, dataEnd <= count else { break }
+            
+            let rawName = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8) ?? ""
+            offset = dataEnd
+            
+            // Skip directories and macOS resource forks
+            if rawName.isEmpty || rawName.hasSuffix("/") || rawName.contains("__MACOSX/") {
+                continue
+            }
+            
+            let safeName = (rawName as NSString).lastPathComponent
+            guard !safeName.isEmpty else { continue }
+            
+            let payload: Data
+            if method == 0 {
+                // Stored (uncompressed)
+                payload = data.subdata(in: dataStart..<dataEnd)
+            } else if method == 8 {
+                // Deflate compressed via Apple's native Compression framework
+                let compressed = data.subdata(in: dataStart..<dataEnd)
+                let dstCapacity = max(uncompressedSize, compressedSize * 4, 65536)
+                guard let decoded = inflateDeflate(compressed, expectedSize: dstCapacity) else {
+                    continue
+                }
+                payload = decoded
+            } else {
+                continue
+            }
+            
+            let outURL = destinationDir.appendingPathComponent(safeName)
+            try payload.write(to: outURL, options: .atomic)
+            results.append(outURL)
+        }
+        return results
+    }
+    
+    private static func inflateDeflate(_ compressed: Data, expectedSize: Int) -> Data? {
+        var capacity = max(expectedSize, 65536)
+        while capacity <= 128 * 1024 * 1024 {
+            var dest = Data(count: capacity)
+            let decodedCount = dest.withUnsafeMutableBytes { dstBuf in
+                compressed.withUnsafeBytes { srcBuf -> Int in
+                    guard let dstPtr = dstBuf.bindMemory(to: UInt8.self).baseAddress,
+                          let srcPtr = srcBuf.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                    return compression_decode_buffer(
+                        dstPtr, capacity,
+                        srcPtr, compressed.count,
+                        nil,
+                        COMPRESSION_ZLIB
+                    )
+                }
+            }
+            if decodedCount > 0 && decodedCount < capacity {
+                dest.count = decodedCount
+                return dest
+            }
+            capacity *= 2
+        }
+        return nil
     }
     
     func importExternalScan(from url: URL) {
